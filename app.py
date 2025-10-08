@@ -1068,6 +1068,55 @@ def main():
                 ticker,
                 latest_data
             )
+            
+            # ==============================
+            # 4. FUNDAMENTAL
+            # ==============================
+            st.subheader("💹 Fundamental")
+            
+            @st.cache_data
+            def get_fundamental(ticker):
+                stock = yf.Ticker(ticker)
+                info = stock.info
+                keys = ["trailingPE", "forwardPE", "priceToBook", "dividendYield", "marketCap"]
+                return {k: info.get(k, None) for k in keys}
+            
+            fund = get_fundamental(ticker)
+            df_fund = pd.DataFrame([fund]).T.reset_index()
+            df_fund.columns = ["Indikator", "Nilai"]
+            st.table(df_fund)
+            
+            # ==============================
+            # 5. BROKER SUMMARY
+            # ==============================
+            st.subheader("🏦 Broker Summary (Top 3 Buy & Sell)")
+            
+            @st.cache_data
+            def get_brokersum(ticker_code):
+                """
+                Contoh fungsi simulasi (karena data broker summary IDX real-time butuh scraping atau API berbayar)
+                Kamu bisa ganti dengan API IndoPremier, RTI, atau IDX Broker Summary resmi.
+                """
+                # Simulasi data
+                data = {
+                    "Broker": ["YP", "CC", "MG", "DX", "NI"],
+                    "Buy_Lot": [120000, 90000, 85000, 60000, 50000],
+                    "Sell_Lot": [100000, 110000, 95000, 40000, 30000]
+                }
+                df = pd.DataFrame(data)
+                top_buy = df.nlargest(3, "Buy_Lot")
+                top_sell = df.nlargest(3, "Sell_Lot")
+                return top_buy, top_sell
+            
+            top_buy, top_sell = get_brokersum(ticker)
+            
+            col1, col2 = st.columns(2)
+            with col1:
+                st.markdown("### 🟢 Top 3 Buyer")
+                st.dataframe(top_buy)
+            with col2:
+                st.markdown("### 🔴 Top 3 Seller")
+                st.dataframe(top_sell)
     
     else:
         st.info("💡 Masukkan kode saham di sidebar dan tekan **Prediksi Harga Saham** untuk memulai.")
