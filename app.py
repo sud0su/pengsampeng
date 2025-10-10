@@ -13,6 +13,7 @@ from sklearn.metrics import mean_squared_error
 import warnings
 from typing import Dict, List, Optional, Tuple, Any
 import logging
+from scipy.signal import argrelextrema
 
 warnings.filterwarnings('ignore')
 
@@ -90,7 +91,7 @@ class Config:
     BB_PERIOD = 20
     BB_STD = 2
     # Authentication
-    SECRET_KEY = "TERIMAKASIH_GURUNDASEKOPONG"  # Ganti dengan secret key yang diinginkan
+    SECRET_KEY = "A"  # Ganti dengan secret key yang diinginkan
 
 # ==============================
 # Model Loading
@@ -240,6 +241,241 @@ class StockDataProcessor:
             logger.error(f"Error calculating technical indicators: {str(e)}")
             return data
 
+class CandlestickPatternAnalyzer:
+    """Analyzes candlestick patterns for trading signals."""
+    
+    @staticmethod
+    def detect_patterns(data: pd.DataFrame) -> Dict[str, Any]:
+        """Detect various candlestick patterns."""
+        if len(data) < 3:
+            return {"patterns": [], "signals": []}
+        
+        patterns = []
+        signals = []
+        
+        # Get last few candles for pattern analysis
+        recent_data = data.tail(5).copy()
+        
+        for i in range(1, len(recent_data)):
+            current = recent_data.iloc[i]
+            prev = recent_data.iloc[i-1] if i > 0 else None
+            
+            # Calculate candle properties
+            body_size = abs(current['Close'] - current['Open'])
+            upper_shadow = current['High'] - max(current['Open'], current['Close'])
+            lower_shadow = min(current['Open'], current['Close']) - current['Low']
+            total_range = current['High'] - current['Low']
+            
+            # Avoid division by zero
+            if total_range == 0:
+                continue
+                
+            body_ratio = body_size / total_range
+            upper_shadow_ratio = upper_shadow / total_range
+            lower_shadow_ratio = lower_shadow / total_range
+            
+            # Pattern detection
+            pattern_found = None
+            signal = "HOLD"
+            
+            # 1. DOJI Pattern
+            if body_ratio < 0.1:  # Very small body
+                pattern_found = "DOJI"
+                signal = "REVERSAL"
+                
+            # 2. HAMMER Pattern (Bullish reversal)
+            elif (lower_shadow_ratio > 0.6 and upper_shadow_ratio < 0.1 and 
+                  body_ratio < 0.3):
+                pattern_found = "HAMMER"
+                signal = "BUY"
+                
+            # 3. SHOOTING STAR Pattern (Bearish reversal)
+            elif (upper_shadow_ratio > 0.6 and lower_shadow_ratio < 0.1 and 
+                  body_ratio < 0.3):
+                pattern_found = "SHOOTING_STAR"
+                signal = "SELL"
+                
+            # 4. ENGULFING Patterns (need previous candle)
+            elif prev is not None:
+                prev_body = abs(prev['Close'] - prev['Open'])
+                current_bullish = current['Close'] > current['Open']
+                prev_bullish = prev['Close'] > prev['Open']
+                
+                # Bullish Engulfing
+                if (not prev_bullish and current_bullish and 
+                    body_size > prev_body * 1.2 and
+                    current['Close'] > prev['Open'] and 
+                    current['Open'] < prev['Close']):
+                    pattern_found = "BULLISH_ENGULFING"
+                    signal = "BUY"
+                    
+                # Bearish Engulfing
+                elif (prev_bullish and not current_bullish and 
+                      body_size > prev_body * 1.2 and
+                      current['Close'] < prev['Open'] and 
+                      current['Open'] > prev['Close']):
+                    pattern_found = "BEARISH_ENGULFING"
+                    signal = "SELL"
+            
+            # 5. MARUBOZU Patterns (long body, minimal shadows)
+            if body_ratio > 0.8:
+                if current['Close'] > current['Open']:
+                    pattern_found = "BULLISH_MARUBOZU"
+                    signal = "BUY"
+                else:
+                    pattern_found = "BEARISH_MARUBOZU"
+                    signal = "SELL"
+            
+            if pattern_found:
+                patterns.append({
+                    'pattern': pattern_found,
+                    'signal': signal,
+                    'date': current.name,
+                    'confidence': CandlestickPatternAnalyzer._calculate_confidence(
+                        pattern_found, current, prev, data
+                    )
+                })
+                signals.append(signal)
+        
+        return {
+            'patterns': patterns,
+            'signals': signals,
+            'latest_pattern': patterns[-1] if patterns else None
+        }
+    
+    @staticmethod
+    def _calculate_confidence(pattern: str, current, prev, data: pd.DataFrame) -> float:
+        """Calculate confidence score for pattern based on volume and context."""
+        confidence = 0.5  # Base confidence
+        
+        # Volume confirmation
+        if len(data) >= 10:
+            avg_volume = data['Volume'].tail(10).mean()
+            if current['Volume'] > avg_volume * 1.2:
+                confidence += 0.2
+        
+        # Trend context
+        if len(data) >= 20:
+            ma_20 = data['Close'].tail(20).mean()
+            if pattern in ['HAMMER', 'BULLISH_ENGULFING', 'BULLISH_MARUBOZU']:
+                if current['Close'] > ma_20:
+                    confidence += 0.1
+            elif pattern in ['SHOOTING_STAR', 'BEARISH_ENGULFING', 'BEARISH_MARUBOZU']:
+                if current['Close'] < ma_20:
+                    confidence += 0.1
+        
+        return min(confidence, 1.0)
+
+class SupportResistanceAnalyzer:
+    """Analyzes support and resistance levels."""
+    
+    @staticmethod
+    def find_support_resistance(data: pd.DataFrame, window: int = 10) -> Dict[str, List[float]]:
+        """Find support and resistance levels using local extrema."""
+        if len(data) < window * 2:
+            return {"support": [], "resistance": []}
+        
+        # Find local minima (support) and maxima (resistance)
+        highs = data['High'].values
+        lows = data['Low'].values
+        
+        # Find local extrema
+        resistance_indices = argrelextrema(highs, np.greater, order=window)[0]
+        support_indices = argrelextrema(lows, np.less, order=window)[0]
+        
+        # Get the actual price levels
+        resistance_levels = [highs[i] for i in resistance_indices]
+        support_levels = [lows[i] for i in support_indices]
+        
+        # Filter and sort levels
+        current_price = data['Close'].iloc[-1]
+        
+        # Keep only significant levels (within reasonable range)
+        price_range = data['High'].max() - data['Low'].min()
+        min_significance = price_range * 0.02  # 2% of total range
+        
+        # Filter resistance levels above current price
+        resistance_levels = [r for r in resistance_levels 
+                           if r > current_price and abs(r - current_price) > min_significance]
+        
+        # Filter support levels below current price
+        support_levels = [s for s in support_levels 
+                         if s < current_price and abs(current_price - s) > min_significance]
+        
+        # Sort and take most relevant levels
+        resistance_levels = sorted(resistance_levels)[:3]  # Closest 3 resistance levels
+        support_levels = sorted(support_levels, reverse=True)[:3]  # Closest 3 support levels
+        
+        return {
+            "support": support_levels,
+            "resistance": resistance_levels,
+            "current_price": current_price
+        }
+    
+    @staticmethod
+    def calculate_fibonacci_levels(data: pd.DataFrame, period: int = 50) -> Dict[str, float]:
+        """Calculate Fibonacci retracement levels."""
+        if len(data) < period:
+            return {}
+        
+        recent_data = data.tail(period)
+        high = recent_data['High'].max()
+        low = recent_data['Low'].min()
+        
+        diff = high - low
+        
+        # Fibonacci ratios
+        fib_levels = {
+            'High': high,
+            'Low': low,
+            '23.6%': high - (diff * 0.236),
+            '38.2%': high - (diff * 0.382),
+            '50.0%': high - (diff * 0.500),
+            '61.8%': high - (diff * 0.618),
+            '78.6%': high - (diff * 0.786)
+        }
+        
+        return fib_levels
+
+class TrendAnalyzer:
+    """Analyzes market trends and trendlines."""
+    
+    @staticmethod
+    def detect_trend(data: pd.DataFrame, period: int = 20) -> Dict[str, Any]:
+        """Detect overall market trend."""
+        if len(data) < period:
+            return {"trend": "SIDEWAYS", "strength": 0}
+        
+        recent_data = data.tail(period)
+        
+        # Calculate trend using linear regression on closing prices
+        x = np.arange(len(recent_data))
+        y = recent_data['Close'].values
+        
+        # Simple linear regression
+        slope = np.polyfit(x, y, 1)[0]
+        
+        # Normalize slope by price to get percentage change per day
+        avg_price = y.mean()
+        slope_pct = (slope / avg_price) * 100
+        
+        # Determine trend
+        if slope_pct > 0.1:
+            trend = "UPTREND"
+        elif slope_pct < -0.1:
+            trend = "DOWNTREND"
+        else:
+            trend = "SIDEWAYS"
+        
+        # Calculate trend strength (0-1)
+        strength = min(abs(slope_pct) / 2.0, 1.0)  # Normalize to 0-1
+        
+        return {
+            "trend": trend,
+            "strength": strength,
+            "slope_pct_per_day": slope_pct
+        }
+
 class SentimentAnalyzer:
     """Handles sentiment analysis of news."""
     
@@ -362,13 +598,34 @@ class RecommendationEngine:
         rsi: float, 
         sentiment_label: str, 
         backtest_rmse: float,
-        latest_data: pd.Series = None
+        latest_data: pd.Series = None,
+        stock_data: pd.DataFrame = None
     ) -> Dict[str, Any]:
-        """Generate investment recommendation based on multiple indicators including MA and volume rules."""
+        """Generate enhanced investment recommendation with candlestick patterns and technical analysis."""
         
         change_pct = ((prediction - current_price) / current_price) * 100
         scores = []
         reasons = []
+        
+        # Enhanced analysis results
+        candlestick_analysis = {}
+        support_resistance = {}
+        fibonacci_levels = {}
+        trend_analysis = {}
+        
+        # Perform advanced technical analysis if stock data is available
+        if stock_data is not None and len(stock_data) > 20:
+            # Candlestick pattern analysis
+            candlestick_analysis = CandlestickPatternAnalyzer.detect_patterns(stock_data)
+            
+            # Support/Resistance analysis
+            support_resistance = SupportResistanceAnalyzer.find_support_resistance(stock_data)
+            
+            # Fibonacci levels
+            fibonacci_levels = SupportResistanceAnalyzer.calculate_fibonacci_levels(stock_data)
+            
+            # Trend analysis
+            trend_analysis = TrendAnalyzer.detect_trend(stock_data)
         
         # New Trading Rules Implementation
         ma_small_signals = []
@@ -485,6 +742,76 @@ class RecommendationEngine:
             scores.append("Hold")
             reasons.append("Sentimen berita netral")
         
+        # ==============================
+        # ENHANCED TECHNICAL ANALYSIS SCORING
+        # ==============================
+        
+        # Candlestick Pattern Analysis
+        if candlestick_analysis and candlestick_analysis.get('latest_pattern'):
+            pattern = candlestick_analysis['latest_pattern']
+            pattern_signal = pattern['signal']
+            confidence = pattern['confidence']
+            
+            if pattern_signal == "BUY" and confidence > 0.6:
+                scores.append("Buy")
+                reasons.append(f"Pola candlestick bullish: {pattern['pattern']} (confidence: {confidence:.1%})")
+            elif pattern_signal == "SELL" and confidence > 0.6:
+                scores.append("Sell")
+                reasons.append(f"Pola candlestick bearish: {pattern['pattern']} (confidence: {confidence:.1%})")
+            elif pattern_signal == "REVERSAL":
+                scores.append("Hold")
+                reasons.append(f"Pola reversal: {pattern['pattern']} - tunggu konfirmasi")
+        
+        # Support/Resistance Analysis
+        if support_resistance and support_resistance.get('current_price'):
+            current = support_resistance['current_price']
+            supports = support_resistance.get('support', [])
+            resistances = support_resistance.get('resistance', [])
+            
+            # Check proximity to support/resistance levels
+            for support in supports[:1]:  # Check closest support
+                distance_pct = abs(current - support) / current * 100
+                if distance_pct < 2:  # Within 2% of support
+                    scores.append("Buy")
+                    reasons.append(f"Harga mendekati support level Rp{support:,.0f}")
+                    break
+            
+            for resistance in resistances[:1]:  # Check closest resistance
+                distance_pct = abs(resistance - current) / current * 100
+                if distance_pct < 2:  # Within 2% of resistance
+                    scores.append("Sell")
+                    reasons.append(f"Harga mendekati resistance level Rp{resistance:,.0f}")
+                    break
+        
+        # Fibonacci Level Analysis
+        if fibonacci_levels:
+            current = current_price
+            fib_38 = fibonacci_levels.get('38.2%', 0)
+            fib_61 = fibonacci_levels.get('61.8%', 0)
+            
+            # Check if price is near key Fibonacci levels
+            if fib_38 and abs(current - fib_38) / current * 100 < 1:
+                scores.append("Buy")
+                reasons.append("Harga di level Fibonacci 38.2% (support potensial)")
+            elif fib_61 and abs(current - fib_61) / current * 100 < 1:
+                scores.append("Buy")
+                reasons.append("Harga di level Fibonacci 61.8% (support kuat)")
+        
+        # Trend Analysis
+        if trend_analysis:
+            trend = trend_analysis.get('trend', 'SIDEWAYS')
+            strength = trend_analysis.get('strength', 0)
+            
+            if trend == "UPTREND" and strength > 0.5:
+                scores.append("Buy")
+                reasons.append(f"Trend naik kuat (strength: {strength:.1%})")
+            elif trend == "DOWNTREND" and strength > 0.5:
+                scores.append("Sell")
+                reasons.append(f"Trend turun kuat (strength: {strength:.1%})")
+            elif trend == "SIDEWAYS":
+                scores.append("Hold")
+                reasons.append("Trend sideways - tunggu breakout")
+        
         # Calculate majority with weighted scoring
         buy_count = scores.count("Buy")
         sell_count = scores.count("Sell")
@@ -520,7 +847,11 @@ class RecommendationEngine:
             "hold_score": hold_count,
             "ma_small_signals": ma_small_signals,
             "ma_large_signals": ma_large_signals,
-            "detailed_reasons": reasons
+            "detailed_reasons": reasons,
+            "candlestick_analysis": candlestick_analysis,
+            "support_resistance": support_resistance,
+            "fibonacci_levels": fibonacci_levels,
+            "trend_analysis": trend_analysis
         }
 
 class ModelValidator:
@@ -586,8 +917,9 @@ class ChartGenerator:
     """Handles chart generation."""
     
     @staticmethod
-    def create_interactive_chart(data: pd.DataFrame, prediction: float, ticker: str):
-        """Create comprehensive interactive candlestick chart."""
+    def create_interactive_chart(data: pd.DataFrame, prediction: float, ticker: str, 
+                               support_resistance: Dict = None, fibonacci_levels: Dict = None):
+        """Create comprehensive interactive candlestick chart with technical analysis lines."""
         try:
             # Calculate features if not present
             if 'RSI' not in data.columns:
@@ -648,21 +980,15 @@ class ChartGenerator:
             # Moving Averages
             ChartGenerator._add_moving_averages(fig, data_for_indicators)
             
-            # Prediction point
-            future_date = data.index[-1] + timedelta(days=1)
-            fig.add_trace(
-                go.Scatter(
-                    x=[future_date], y=[prediction],
-                    mode='markers+text',
-                    marker=dict(size=15, color='purple', symbol='diamond'),
-                    text=[f'Prediksi: Rp{prediction:,.0f}'],
-                    textposition='top center',
-                    name='Prediksi',
-                    hovertext=f'<b>{future_date.date()}</b><br>Prediksi: Rp{prediction:,.2f}',
-                    hoverinfo='text'
-                ),
-                row=1, col=1
-            )
+            # Add Fibonacci Retracement Lines
+            if fibonacci_levels:
+                ChartGenerator._add_fibonacci_lines(fig, fibonacci_levels, data_clean.index)
+            
+            # Add Support and Resistance Lines
+            if support_resistance:
+                ChartGenerator._add_support_resistance_lines(fig, support_resistance, data_clean.index)
+            
+            # Prediction point - REMOVED as requested
             
             # Volume
             colors = ['green' if close > open_val else 'red' 
@@ -695,6 +1021,41 @@ class ChartGenerator:
                 showlegend=True,
                 hovermode='x unified'
             )
+            
+            # Optimize Y-axis range for better precision
+            # Calculate optimal Y-axis range based on actual data
+            price_data = data_clean[['High', 'Low', 'Close']].values.flatten()
+            price_min = np.min(price_data)
+            price_max = np.max(price_data)
+            
+            # Add 5% padding for better visualization
+            price_range = price_max - price_min
+            padding = price_range * 0.05
+            y_min = max(0, price_min - padding)  # Don't go below 0
+            y_max = price_max + padding
+            
+            # Update Y-axis range for the main price chart
+            fig.update_yaxes(
+                range=[y_min, y_max],
+                row=1, col=1
+            )
+            
+            # Optimize X-axis range for tighter horizontal spacing
+            # Calculate optimal X-axis range based on actual data dates
+            if len(data_clean) > 0:
+                x_min = data_clean.index.min()
+                x_max = data_clean.index.max()
+                
+                # Add minimal padding (1-2 days) for better visualization
+                time_range = x_max - x_min
+                padding_days = max(1, int(len(data_clean) * 0.02))  # 2% of data length or minimum 1 day
+                x_padding = pd.Timedelta(days=padding_days)
+                
+                x_start = x_min - x_padding
+                x_end = x_max + x_padding
+                
+                # Update X-axis range for all subplots
+                fig.update_xaxes(range=[x_start, x_end])
             
             return fig
             
@@ -730,7 +1091,8 @@ class ChartGenerator:
             if 'RSI' in data.columns:
                 rsi_data = data['RSI'].dropna()
                 if len(rsi_data) > 0:
-                    apds.append(mpf.make_addplot(rsi_data, panel=1, color='purple', ylabel='RSI'))
+                    rsi_panel = panel_count  # Use current panel_count as panel number
+                    apds.append(mpf.make_addplot(rsi_data, panel=rsi_panel, color='purple', ylabel='RSI'))
                     panel_count += 1
             
             # Add MACD subplot if available
@@ -738,7 +1100,7 @@ class ChartGenerator:
                 macd_data = data['MACD'].dropna()
                 macd_signal = data['MACD_Signal'].dropna()
                 if len(macd_data) > 0 and len(macd_signal) > 0:
-                    macd_panel = panel_count
+                    macd_panel = panel_count  # Use current panel_count as panel number
                     apds.append(mpf.make_addplot(macd_data, panel=macd_panel, color='blue', ylabel='MACD'))
                     apds.append(mpf.make_addplot(macd_signal, panel=macd_panel, color='red'))
                     panel_count += 1
@@ -752,18 +1114,20 @@ class ChartGenerator:
                         apds.append(mpf.make_addplot(ma_data, color=color, width=1))
             
             # Calculate total panels: main + volume + indicator panels
-            # mplfinance always creates: main panel + volume panel + indicator panels
-            total_panels = 1 + 1 + (panel_count - 1)  # main + volume + indicators
+            # mplfinance panel structure: main panel (0) + volume panel (1) + indicator panels (2, 3, ...)
+            # panel_count includes main panel, so indicator panels = panel_count - 1
+            indicator_panels = panel_count - 1  # Subtract 1 because panel_count started at 1 (main panel)
             
-            # Calculate panel ratios based on total panel count
-            if total_panels == 2:  # Main + Volume only
+            # Calculate panel ratios: main + volume + indicators
+            # Note: mplfinance automatically adds volume panel, so total = main + volume + indicators
+            if indicator_panels == 0:  # Main + Volume only (no indicators)
                 panel_ratios = (3, 1)
-            elif total_panels == 3:  # Main + Volume + 1 indicator
+            elif indicator_panels == 1:  # Main + Volume + 1 indicator (RSI or MACD)
                 panel_ratios = (3, 1, 1)
-            elif total_panels == 4:  # Main + Volume + 2 indicators
+            elif indicator_panels == 2:  # Main + Volume + 2 indicators (RSI + MACD)
                 panel_ratios = (3, 1, 1, 1)
             else:  # Fallback for any other case
-                panel_ratios = (3, 1)
+                panel_ratios = (3, 1) + tuple([1] * indicator_panels)
             
             # Create the plot
             fig, axes = mpf.plot(
@@ -780,14 +1144,37 @@ class ChartGenerator:
                 warn_too_much_data=False
             )
             
-            # Add prediction point
+            # Optimize Y-axis range for better precision
+            # Calculate optimal Y-axis range based on actual data
+            price_data = data_clean[['High', 'Low', 'Close']].values.flatten()
+            price_min = np.min(price_data)
+            price_max = np.max(price_data)
+            
+            # Add 5% padding for better visualization
+            price_range = price_max - price_min
+            padding = price_range * 0.05
+            y_min = max(0, price_min - padding)  # Don't go below 0
+            y_max = price_max + padding
+            
+            # Set Y-axis limits for the main price chart (first axis)
             if axes and len(axes) > 0:
-                main_ax = axes[0]
-                future_date = data.index[-1] + timedelta(days=1)
-                main_ax.scatter([len(data_clean)], [prediction], 
-                              color='purple', s=100, marker='D', 
-                              label=f'Prediksi: Rp{prediction:,.0f}', zorder=5)
-                main_ax.legend()
+                axes[0].set_ylim(y_min, y_max)
+                
+                # Optimize X-axis range for tighter horizontal spacing
+                if len(data_clean) > 0:
+                    x_min_idx = 0
+                    x_max_idx = len(data_clean) - 1
+                    
+                    # Add minimal padding for better visualization
+                    padding_idx = max(1, int(len(data_clean) * 0.02))  # 2% of data length or minimum 1
+                    
+                    x_start_idx = max(0, x_min_idx - padding_idx)
+                    x_end_idx = min(len(data_clean) - 1, x_max_idx + padding_idx)
+                    
+                    # Set X-axis limits for the main price chart
+                    axes[0].set_xlim(x_start_idx, x_end_idx)
+            
+            # Add prediction point - REMOVED as requested
             
             # Convert to bytes for Streamlit
             buf = io.BytesIO()
@@ -909,6 +1296,75 @@ class ChartGenerator:
                     ), row=4, col=1
                 )
 
+    @staticmethod
+    def _add_fibonacci_lines(fig, fibonacci_levels: Dict, x_range):
+        """Add Fibonacci retracement lines to the chart."""
+        if not fibonacci_levels:
+            return
+            
+        # Fibonacci colors and levels
+        fib_colors = {
+            '23.6%': '#FF6B6B',  # Light red
+            '38.2%': '#4ECDC4',  # Teal
+            '50.0%': '#45B7D1',  # Blue
+            '61.8%': '#96CEB4',  # Light green
+            '78.6%': '#FFEAA7'   # Light yellow
+        }
+        
+        # Add horizontal lines for each Fibonacci level
+        for level_name, price in fibonacci_levels.items():
+            if level_name in fib_colors and isinstance(price, (int, float)):
+                fig.add_hline(
+                    y=price,
+                    line=dict(
+                        color=fib_colors[level_name],
+                        width=1.5,
+                        dash='dash'
+                    ),
+                    annotation_text=f"Fib {level_name}: Rp{price:,.0f}",
+                    annotation_position="right",
+                    annotation_font=dict(size=10, color=fib_colors[level_name]),
+                    row=1, col=1
+                )
+
+    @staticmethod
+    def _add_support_resistance_lines(fig, support_resistance: Dict, x_range):
+        """Add support and resistance lines to the chart."""
+        if not support_resistance:
+            return
+            
+        # Add support lines (green)
+        if 'support' in support_resistance and support_resistance['support']:
+            for i, support_level in enumerate(support_resistance['support'][:3]):
+                fig.add_hline(
+                    y=support_level,
+                    line=dict(
+                        color='#2ECC71',  # Green
+                        width=2,
+                        dash='solid'
+                    ),
+                    annotation_text=f"Support {i+1}: Rp{support_level:,.0f}",
+                    annotation_position="left",
+                    annotation_font=dict(size=10, color='#2ECC71'),
+                    row=1, col=1
+                )
+        
+        # Add resistance lines (red)
+        if 'resistance' in support_resistance and support_resistance['resistance']:
+            for i, resistance_level in enumerate(support_resistance['resistance'][:3]):
+                fig.add_hline(
+                    y=resistance_level,
+                    line=dict(
+                        color='#E74C3C',  # Red
+                        width=2,
+                        dash='solid'
+                    ),
+                    annotation_text=f"Resistance {i+1}: Rp{resistance_level:,.0f}",
+                    annotation_position="left",
+                    annotation_font=dict(size=10, color='#E74C3C'),
+                    row=1, col=1
+                )
+
 # ==============================
 # Utility Functions
 # ==============================
@@ -1019,6 +1475,18 @@ def main():
             stock_data = StockDataProcessor.calculate_technical_indicators(stock_data)
             latest_data = stock_data.iloc[-1]
             
+            # Initialize analysis variables
+            support_resistance = {}
+            fibonacci_levels = {}
+            
+            # Perform advanced technical analysis if stock data is available
+            if len(stock_data) > 20:
+                # Support/Resistance analysis
+                support_resistance = SupportResistanceAnalyzer.find_support_resistance(stock_data)
+                
+                # Fibonacci levels
+                fibonacci_levels = SupportResistanceAnalyzer.calculate_fibonacci_levels(stock_data)
+            
             # Make prediction
             input_data = prepare_model_input(latest_data)
             prediction = safe_float(pipeline.predict(input_data)[0])
@@ -1030,7 +1498,8 @@ def main():
             # Display chart
             st.subheader(f"📊 Chart {ticker}")
             if chart_type == "Candlestick (Interaktif)":
-                fig = ChartGenerator.create_interactive_chart(stock_data, prediction, ticker)
+                fig = ChartGenerator.create_interactive_chart(stock_data, prediction, ticker, 
+                                                            support_resistance, fibonacci_levels)
                 if fig:
                     st.plotly_chart(fig, use_container_width=True)
                 else:
@@ -1042,7 +1511,8 @@ def main():
                 else:
                     st.warning("Gagal membuat chart mplfinance, menggunakan chart interaktif sebagai alternatif.")
                     # Fallback to interactive chart
-                    interactive_fig = ChartGenerator.create_interactive_chart(stock_data, prediction, ticker)
+                    interactive_fig = ChartGenerator.create_interactive_chart(stock_data, prediction, ticker,
+                                                                            support_resistance, fibonacci_levels)
                     if interactive_fig:
                         st.plotly_chart(interactive_fig, use_container_width=True)
                     else:
@@ -1066,7 +1536,8 @@ def main():
                 sentiment_results["label"], 
                 backtest_results["rmse"],
                 ticker,
-                latest_data
+                latest_data,
+                stock_data
             )
             
             # ==============================
@@ -1267,13 +1738,14 @@ def display_investment_recommendation(
     sentiment_label: str, 
     rmse: float, 
     ticker: str,
-    latest_data: pd.Series = None
+    latest_data: pd.Series = None,
+    stock_data: pd.DataFrame = None
 ):
     """Display investment recommendation with enhanced trading rules."""
     st.subheader("💡 Rekomendasi Investasi")
     
     reco_results = RecommendationEngine.generate_recommendation(
-        prediction, current_price, rsi, sentiment_label, rmse, latest_data
+        prediction, current_price, rsi, sentiment_label, rmse, latest_data, stock_data
     )
     
     # Display main recommendation with color coding
@@ -1307,6 +1779,82 @@ def display_investment_recommendation(
         "Status": [],
         "Sinyal": []
     }
+    
+    # Candlestick Pattern Analysis
+    if 'candlestick_analysis' in reco_results and reco_results['candlestick_analysis']:
+        candlestick = reco_results['candlestick_analysis']
+        if candlestick['patterns']:
+            for pattern in candlestick['patterns'][:3]:  # Show top 3 patterns
+                breakdown_data["Kategori"].append("Candlestick")
+                breakdown_data["Indikator"].append(pattern['pattern'])
+                breakdown_data["Status"].append(f"Confidence: {pattern['confidence']:.1%}")
+                breakdown_data["Sinyal"].append(
+                    "🟢 BUY" if pattern['signal'] == "BUY" else 
+                    "🔴 SELL" if pattern['signal'] == "SELL" else "🟡 HOLD"
+                )
+    
+    # Support/Resistance Analysis
+    if 'support_resistance' in reco_results and reco_results['support_resistance']:
+        sr = reco_results['support_resistance']
+        
+        # Check if we have support levels
+        if 'support' in sr and sr['support']:
+            closest_support = sr['support'][0]  # First element is closest
+            breakdown_data["Kategori"].append("Support/Resistance")
+            breakdown_data["Indikator"].append("Closest Support")
+            breakdown_data["Status"].append(f"Rp{closest_support:,.0f}")
+            distance = abs(current_price - closest_support) / current_price
+            breakdown_data["Sinyal"].append(
+                "🟢 BUY" if distance < 0.02 else "🟡 HOLD"
+            )
+        
+        # Check if we have resistance levels
+        if 'resistance' in sr and sr['resistance']:
+            closest_resistance = sr['resistance'][0]  # First element is closest
+            breakdown_data["Kategori"].append("Support/Resistance")
+            breakdown_data["Indikator"].append("Closest Resistance")
+            breakdown_data["Status"].append(f"Rp{closest_resistance:,.0f}")
+            distance = abs(current_price - closest_resistance) / current_price
+            breakdown_data["Sinyal"].append(
+                "🔴 SELL" if distance < 0.02 else "🟡 HOLD"
+            )
+    
+    # Fibonacci Analysis
+    if 'fibonacci_levels' in reco_results and reco_results['fibonacci_levels']:
+        fib = reco_results['fibonacci_levels']
+        if fib:  # Check if fibonacci_levels dict is not empty
+            breakdown_data["Kategori"].append("Fibonacci")
+            breakdown_data["Indikator"].append("Key Levels")
+            
+            # Check proximity to key Fibonacci levels
+            current = current_price
+            key_levels_near = []
+            
+            if '38.2%' in fib:
+                distance = abs(current - fib['38.2%']) / current * 100
+                if distance < 1:
+                    key_levels_near.append("38.2%")
+            
+            if '61.8%' in fib:
+                distance = abs(current - fib['61.8%']) / current * 100
+                if distance < 1:
+                    key_levels_near.append("61.8%")
+            
+            breakdown_data["Status"].append(f"Near: {', '.join(key_levels_near) if key_levels_near else 'None'}")
+            breakdown_data["Sinyal"].append("🟢 BUY" if key_levels_near else "🟡 HOLD")
+    
+    # Trend Analysis
+    if 'trend_analysis' in reco_results and reco_results['trend_analysis']:
+        trend = reco_results['trend_analysis']
+        breakdown_data["Kategori"].append("Trend")
+        breakdown_data["Indikator"].append("Market Trend")
+        breakdown_data["Status"].append(f"{trend['trend']} ({trend['strength']:.1%})")
+        if trend['trend'] == "UPTREND":
+            breakdown_data["Sinyal"].append("🟢 BUY")
+        elif trend['trend'] == "DOWNTREND":
+            breakdown_data["Sinyal"].append("🔴 SELL")
+        else:
+            breakdown_data["Sinyal"].append("🟡 HOLD")
     
     # Moving Average Analysis
     if 'ma_small_signals' in reco_results and reco_results['ma_small_signals']:
@@ -1372,6 +1920,117 @@ def display_investment_recommendation(
     col1.metric("Sinyal BUY", reco_results['buy_score'], delta="Indikator positif")
     col2.metric("Sinyal SELL", reco_results['sell_score'], delta="Indikator negatif")
     col3.metric("Sinyal HOLD", reco_results['hold_score'], delta="Indikator netral")
+    
+    # Display detailed analysis sections
+    if 'candlestick_analysis' in reco_results and reco_results['candlestick_analysis']:
+        display_candlestick_analysis(reco_results['candlestick_analysis'])
+    
+    if 'support_resistance' in reco_results and reco_results['support_resistance']:
+        display_support_resistance_analysis(reco_results['support_resistance'], current_price)
+    
+    if 'fibonacci_levels' in reco_results and reco_results['fibonacci_levels']:
+        display_fibonacci_analysis(reco_results['fibonacci_levels'], current_price)
+
+def display_candlestick_analysis(candlestick_analysis: Dict):
+    """Display detailed candlestick pattern analysis."""
+    st.subheader("🕯️ Analisis Pola Candlestick")
+    
+    if candlestick_analysis['patterns']:
+        st.write("**Pola Candlestick Terdeteksi:**")
+        
+        for i, pattern in enumerate(candlestick_analysis['patterns'][:5], 1):
+            with st.expander(f"{i}. {pattern['pattern']} - Confidence: {pattern['confidence']:.1%}"):
+                col1, col2 = st.columns(2)
+                
+                with col1:
+                    st.metric("Sinyal", pattern['signal'])
+                    st.metric("Confidence", f"{pattern['confidence']:.1%}")
+                
+                with col2:
+                    st.write("**Interpretasi:**")
+                    if pattern['pattern'] == "DOJI":
+                        st.write("• Indikator ketidakpastian pasar")
+                        st.write("• Potensi pembalikan trend")
+                    elif pattern['pattern'] == "HAMMER":
+                        st.write("• Sinyal bullish setelah downtrend")
+                        st.write("• Konfirmasi dengan volume tinggi")
+                    elif pattern['pattern'] == "SHOOTING_STAR":
+                        st.write("• Sinyal bearish setelah uptrend")
+                        st.write("• Potensi koreksi harga")
+                    elif "ENGULFING" in pattern['pattern']:
+                        st.write("• Sinyal pembalikan trend kuat")
+                        st.write("• Perhatikan volume konfirmasi")
+                    elif pattern['pattern'] == "MARUBOZU":
+                        st.write("• Momentum kuat searah trend")
+                        st.write("• Kontinuasi pergerakan harga")
+    else:
+        st.info("Tidak ada pola candlestick signifikan terdeteksi.")
+
+def display_support_resistance_analysis(sr_analysis: Dict, current_price: float):
+    """Display support and resistance analysis."""
+    st.subheader("📊 Analisis Support & Resistance")
+    
+    col1, col2 = st.columns(2)
+    
+    with col1:
+        st.write("**Level Support:**")
+        if 'support' in sr_analysis and sr_analysis['support']:
+            for i, level in enumerate(sr_analysis['support'][:3], 1):
+                distance = (current_price - level) / current_price * 100
+                st.write(f"{i}. Rp{level:,.0f} ({distance:+.1f}%)")
+        else:
+            st.write("Tidak ada level support terdeteksi")
+    
+    with col2:
+        st.write("**Level Resistance:**")
+        if 'resistance' in sr_analysis and sr_analysis['resistance']:
+            for i, level in enumerate(sr_analysis['resistance'][:3], 1):
+                distance = (level - current_price) / current_price * 100
+                st.write(f"{i}. Rp{level:,.0f} (+{distance:.1f}%)")
+        else:
+            st.write("Tidak ada level resistance terdeteksi")
+    
+    # Trading implications
+    st.write("**Implikasi Trading:**")
+    if 'support' in sr_analysis and sr_analysis['support']:
+        closest_support = sr_analysis['support'][0]
+        support_distance = abs(current_price - closest_support) / current_price
+        if support_distance < 0.02:
+            st.success("🟢 Harga mendekati support - potensi bounce")
+    
+    if 'resistance' in sr_analysis and sr_analysis['resistance']:
+        closest_resistance = sr_analysis['resistance'][0]
+        resistance_distance = abs(closest_resistance - current_price) / current_price
+        if resistance_distance < 0.02:
+            st.warning("🔴 Harga mendekati resistance - potensi koreksi")
+
+def display_fibonacci_analysis(fib_analysis: Dict, current_price: float):
+    """Display Fibonacci retracement analysis."""
+    st.subheader("📐 Analisis Fibonacci Retracement")
+    
+    if fib_analysis:  # Check if fibonacci dict is not empty
+        st.write("**Level Fibonacci:**")
+        
+        # Display key Fibonacci levels
+        key_levels = ['23.6%', '38.2%', '50.0%', '61.8%', '78.6%']
+        for level_key in key_levels:
+            if level_key in fib_analysis:
+                level_price = fib_analysis[level_key]
+                distance = abs(current_price - level_price) / current_price * 100
+                
+                if distance < 2:  # Within 2% of Fibonacci level
+                    st.success(f"🎯 {level_key}: Rp{level_price:,.0f} (Distance: {distance:.1f}%)")
+                else:
+                    st.write(f"• {level_key}: Rp{level_price:,.0f}")
+        
+        st.info("""
+        **Interpretasi Fibonacci:**
+        • 38.2% & 61.8%: Level retracement paling signifikan
+        • 50%: Level psikologis penting
+        • Harga mendekati level Fibonacci sering mengalami support/resistance
+        """)
+    else:
+        st.info("Data tidak cukup untuk menghitung level Fibonacci")
 
 if __name__ == "__main__":
     main()
