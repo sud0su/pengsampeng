@@ -918,7 +918,10 @@ class ChartGenerator:
     
     @staticmethod
     def create_interactive_chart(data: pd.DataFrame, prediction: float, ticker: str, 
-                               support_resistance: Dict = None, fibonacci_levels: Dict = None):
+                               support_resistance: Dict = None, fibonacci_levels: Dict = None,
+                               show_bollinger: bool = True, show_ma: bool = True, 
+                               show_fibonacci: bool = True, show_support_resistance: bool = True,
+                               show_rsi: bool = True, show_macd: bool = True, show_volume: bool = True):
         """Create comprehensive interactive candlestick chart with technical analysis lines."""
         try:
             # Calculate features if not present
@@ -941,18 +944,49 @@ class ChartGenerator:
             common_index = data_clean.index.intersection(data.index)
             data_for_indicators = data.loc[common_index]
             
-            # Create subplots
+            # Determine subplot configuration based on enabled indicators
+            subplot_titles = [f'Harga {ticker} (Candlestick)']
+            row_heights = [0.7]
+            rows = 1
+            
+            if show_volume:
+                subplot_titles.append('Volume')
+                row_heights.append(0.1)
+                rows += 1
+                
+            if show_rsi:
+                subplot_titles.append('RSI')
+                row_heights.append(0.1)
+                rows += 1
+                
+            if show_macd:
+                subplot_titles.append('MACD')
+                row_heights.append(0.1)
+                rows += 1
+            
+            # Adjust row heights to sum to 1.0
+            if rows > 1:
+                row_heights[0] = 1.0 - sum(row_heights[1:])
+            
+            # Create subplots with specific subplot types
+            subplot_specs = [[{"secondary_y": False}]]  # Main candlestick chart
+            
+            if show_volume:
+                subplot_specs.append([{"secondary_y": False}])  # Volume chart
+                
+            if show_rsi:
+                subplot_specs.append([{"secondary_y": False}])  # RSI chart
+                
+            if show_macd:
+                subplot_specs.append([{"secondary_y": False}])  # MACD chart
+            
             fig = make_subplots(
-                rows=4, cols=1,
+                rows=rows, cols=1,
                 shared_xaxes=True,
                 vertical_spacing=0.03,
-                subplot_titles=(
-                    f'Harga {ticker} (Candlestick + Bollinger Bands)', 
-                    'Volume', 
-                    'RSI', 
-                    'MACD'
-                ),
-                row_heights=[0.6, 0.1, 0.15, 0.15]
+                subplot_titles=subplot_titles,
+                row_heights=row_heights,
+                specs=subplot_specs
             )
             
             # Candlestick chart
@@ -974,44 +1008,54 @@ class ChartGenerator:
                 row=1, col=1
             )
             
-            # Bollinger Bands
-            ChartGenerator._add_bollinger_bands(fig, data_for_indicators)
+            # Conditional indicators on main chart
+            if show_bollinger:
+                ChartGenerator._add_bollinger_bands(fig, data_for_indicators, row=1)
             
-            # Moving Averages
-            ChartGenerator._add_moving_averages(fig, data_for_indicators)
+            if show_ma:
+                ChartGenerator._add_moving_averages(fig, data_for_indicators, row=1)
             
-            # Add Fibonacci Retracement Lines
-            if fibonacci_levels:
-                ChartGenerator._add_fibonacci_lines(fig, fibonacci_levels, data_clean.index)
+            # Add Fibonacci and Support/Resistance ONLY to main chart (row=1)
+            # These should NOT appear on volume, RSI, or MACD charts
+            if show_fibonacci and fibonacci_levels and isinstance(fibonacci_levels, dict):
+                ChartGenerator._add_fibonacci_lines(fig, fibonacci_levels, data_clean.index, row=1)
             
-            # Add Support and Resistance Lines
-            if support_resistance:
-                ChartGenerator._add_support_resistance_lines(fig, support_resistance, data_clean.index)
+            if show_support_resistance and support_resistance and isinstance(support_resistance, dict):
+                ChartGenerator._add_support_resistance_lines(fig, support_resistance, data_clean.index, row=1)
             
-            # Prediction point - REMOVED as requested
+            # Track current row for subplots
+            current_row = 1
             
-            # Volume
-            colors = ['green' if close > open_val else 'red' 
-                     for open_val, close in zip(data_clean['Open'], data_clean['Close'])]
-            fig.add_trace(
-                go.Bar(
-                    x=data_clean.index,
-                    y=data_clean['Volume'],
-                    name='Volume',
-                    marker_color=colors,
-                    opacity=0.7,
-                    hovertext=[f'<b>{date}</b><br>Volume: {volume:,.0f}' 
-                              for date, volume in zip(data_clean.index, data_clean['Volume'])],
-                    hoverinfo='text'
-                ),
-                row=2, col=1
-            )
+            # Volume subplot - ONLY volume bars, no other indicators
+            if show_volume:
+                current_row += 1
+                colors = ['green' if close > open_val else 'red' 
+                         for open_val, close in zip(data_clean['Open'], data_clean['Close'])]
+                fig.add_trace(
+                    go.Bar(
+                        x=data_clean.index,
+                        y=data_clean['Volume'],
+                        name='Volume',
+                        marker_color=colors,
+                        opacity=0.7,
+                        visible=True,
+                        hovertext=[f'<b>{date}</b><br>Volume: {volume:,.0f}' 
+                                  for date, volume in zip(data_clean.index, data_clean['Volume'])],
+                        hoverinfo='text',
+                        showlegend=True
+                    ),
+                    row=current_row, col=1
+                )
             
-            # RSI
-            ChartGenerator._add_rsi(fig, data_for_indicators)
+            # RSI subplot
+            if show_rsi:
+                current_row += 1
+                ChartGenerator._add_rsi(fig, data_for_indicators, row=current_row)
             
-            # MACD
-            ChartGenerator._add_macd(fig, data_for_indicators)
+            # MACD subplot
+            if show_macd:
+                current_row += 1
+                ChartGenerator._add_macd(fig, data_for_indicators, row=current_row)
             
             # Update layout
             fig.update_layout(
@@ -1023,14 +1067,34 @@ class ChartGenerator:
             )
             
             # Optimize Y-axis range for better precision
-            # Calculate optimal Y-axis range based on actual data
+            # Calculate optimal Y-axis range based on actual data AND indicators
             price_data = data_clean[['High', 'Low', 'Close']].values.flatten()
             price_min = np.min(price_data)
             price_max = np.max(price_data)
             
-            # Add 5% padding for better visualization
+            # Include Fibonacci and Support/Resistance levels in Y-axis calculation
+            all_levels = []
+            if fibonacci_levels and isinstance(fibonacci_levels, dict):
+                for key, value in fibonacci_levels.items():
+                    if key not in ['High', 'Low'] and isinstance(value, (int, float)):
+                        all_levels.append(value)
+            
+            if support_resistance and isinstance(support_resistance, dict):
+                if 'support' in support_resistance:
+                    all_levels.extend([s for s in support_resistance['support'] if isinstance(s, (int, float))])
+                if 'resistance' in support_resistance:
+                    all_levels.extend([r for r in support_resistance['resistance'] if isinstance(r, (int, float))])
+            
+            # Expand Y-axis range to include all levels
+            if all_levels:
+                indicator_min = min(all_levels)
+                indicator_max = max(all_levels)
+                price_min = min(price_min, indicator_min)
+                price_max = max(price_max, indicator_max)
+            
+            # Add 10% padding for better visualization of indicators
             price_range = price_max - price_min
-            padding = price_range * 0.05
+            padding = price_range * 0.10  # Increased padding
             y_min = max(0, price_min - padding)  # Don't go below 0
             y_max = price_max + padding
             
@@ -1039,6 +1103,20 @@ class ChartGenerator:
                 range=[y_min, y_max],
                 row=1, col=1
             )
+            
+            # Configure Y-axis for volume chart if volume is shown
+            if show_volume and len(data_clean) > 0:
+                volume_data = data_clean['Volume']
+                volume_min = volume_data.min()
+                volume_max = volume_data.max()
+                volume_range = volume_max - volume_min
+                volume_padding = volume_range * 0.1  # 10% padding
+                
+                fig.update_yaxes(
+                    range=[max(0, volume_min - volume_padding), volume_max + volume_padding],
+                    title_text="Volume",
+                    row=2, col=1
+                )
             
             # Optimize X-axis range for tighter horizontal spacing
             # Calculate optimal X-axis range based on actual data dates
@@ -1188,7 +1266,7 @@ class ChartGenerator:
             return None
     
     @staticmethod
-    def _add_bollinger_bands(fig, data):
+    def _add_bollinger_bands(fig, data, row=1):
         """Add Bollinger Bands to chart."""
         bb_cols = ['BB_Upper', 'BB_Lower', 'BB_Middle']
         if all(col in data.columns for col in bb_cols):
@@ -1201,26 +1279,29 @@ class ChartGenerator:
                     go.Scatter(
                         x=bb_upper.index, y=bb_upper,
                         line=dict(color='gray', width=1, dash='dash'),
-                        name='BB Upper'
-                    ), row=1, col=1
+                        name='BB Upper',
+                        visible='legendonly'
+                    ), row=row, col=1
                 )
                 fig.add_trace(
                     go.Scatter(
                         x=bb_lower.index, y=bb_lower,
                         line=dict(color='gray', width=1, dash='dash'),
-                        name='BB Lower'
-                    ), row=1, col=1
+                        name='BB Lower',
+                        visible='legendonly'
+                    ), row=row, col=1
                 )
                 fig.add_trace(
                     go.Scatter(
                         x=bb_middle.index, y=bb_middle,
                         line=dict(color='blue', width=1),
-                        name='BB Middle'
-                    ), row=1, col=1
+                        name='BB Middle',
+                        visible='legendonly'
+                    ), row=row, col=1
                 )
     
     @staticmethod
-    def _add_moving_averages(fig, data):
+    def _add_moving_averages(fig, data, row=1):
         """Add moving averages to chart."""
         ma_configs = [
             ('MA_5', 'orange', 'MA 5'),
@@ -1237,12 +1318,13 @@ class ChartGenerator:
                             x=ma_series.index, y=ma_series,
                             line=dict(color=color, width=2),
                             name=name,
-                            mode='lines'
-                        ), row=1, col=1
+                            mode='lines',
+                            visible='legendonly'
+                        ), row=row, col=1
                     )
     
     @staticmethod
-    def _add_rsi(fig, data):
+    def _add_rsi(fig, data, row):
         """Add RSI indicator."""
         if 'RSI' in data.columns:
             rsi_series = data['RSI'].dropna()
@@ -1251,18 +1333,22 @@ class ChartGenerator:
                     go.Scatter(
                         x=rsi_series.index, y=rsi_series,
                         line=dict(color='purple', width=2),
-                        name='RSI'
-                    ), row=3, col=1
+                        name='RSI',
+                        visible=True
+                    ), row=row, col=1
                 )
         
-        # Add RSI levels
-        fig.add_hline(y=70, line_dash="dash", line_color="red", row=3, col=1)
-        fig.add_hline(y=30, line_dash="dash", line_color="green", row=3, col=1)
-        fig.add_hline(y=50, line_dash="dot", line_color="gray", row=3, col=1)
+        # Add RSI levels with clear overbought/oversold zones
+        fig.add_hline(y=70, line_dash="dash", line_color="red", row=row, col=1, 
+                     annotation_text="Overbought (70)", annotation_position="right")
+        fig.add_hline(y=30, line_dash="dash", line_color="green", row=row, col=1,
+                     annotation_text="Oversold (30)", annotation_position="right")
+        fig.add_hline(y=50, line_dash="dot", line_color="gray", row=row, col=1,
+                     annotation_text="Neutral (50)", annotation_position="right")
     
     @staticmethod
-    def _add_macd(fig, data):
-        """Add MACD indicator."""
+    def _add_macd(fig, data, row):
+        """Add MACD indicator with enhanced visualization."""
         macd_cols = ['MACD', 'MACD_Signal', 'MACD_Hist']
         if all(col in data.columns for col in macd_cols):
             macd_series = data['MACD'].dropna()
@@ -1270,34 +1356,43 @@ class ChartGenerator:
             macd_hist = data['MACD_Hist'].dropna()
             
             if len(macd_series) > 0:
+                # MACD Line
                 fig.add_trace(
                     go.Scatter(
                         x=macd_series.index, y=macd_series,
                         line=dict(color='blue', width=2),
-                        name='MACD'
-                    ), row=4, col=1
+                        name='MACD',
+                        visible=True
+                    ), row=row, col=1
                 )
                 
+                # Signal Line
                 fig.add_trace(
                     go.Scatter(
                         x=macd_signal.index, y=macd_signal,
-                        line=dict(color='orange', width=1),
-                        name='Signal'
-                    ), row=4, col=1
+                        line=dict(color='orange', width=2),
+                        name='Signal',
+                        visible=True
+                    ), row=row, col=1
                 )
                 
+                # Histogram with improved colors
                 hist_colors = ['green' if val > 0 else 'red' for val in macd_hist]
                 fig.add_trace(
                     go.Bar(
                         x=macd_hist.index, y=macd_hist,
                         marker_color=hist_colors,
                         opacity=0.6,
-                        name='Histogram'
-                    ), row=4, col=1
+                        name='Histogram',
+                        visible=True
+                    ), row=row, col=1
                 )
+                
+                # Add zero line for reference
+                fig.add_hline(y=0, line_dash="dot", line_color="gray", row=row, col=1)
 
     @staticmethod
-    def _add_fibonacci_lines(fig, fibonacci_levels: Dict, x_range):
+    def _add_fibonacci_lines(fig, fibonacci_levels: Dict, x_range, row=1):
         """Add Fibonacci retracement lines to the chart."""
         if not fibonacci_levels:
             return
@@ -1311,59 +1406,122 @@ class ChartGenerator:
             '78.6%': '#FFEAA7'   # Light yellow
         }
         
-        # Add horizontal lines for each Fibonacci level
+        # Get x-axis range from the data index
+        x_start = x_range[0]
+        x_end = x_range[-1]
+        
+        # Add one main legend entry for all Fibonacci lines
+        first_level = True
+        
+        # Add horizontal lines for each Fibonacci level using go.Scatter
         for level_name, price in fibonacci_levels.items():
             if level_name in fib_colors and isinstance(price, (int, float)):
-                fig.add_hline(
-                    y=price,
-                    line=dict(
-                        color=fib_colors[level_name],
-                        width=1.5,
-                        dash='dash'
-                    ),
-                    annotation_text=f"Fib {level_name}: Rp{price:,.0f}",
-                    annotation_position="right",
-                    annotation_font=dict(size=10, color=fib_colors[level_name]),
-                    row=1, col=1
+                
+                # Create horizontal line using go.Scatter - ONLY for main chart
+                fig.add_trace(
+                    go.Scatter(
+                        x=[x_start, x_end],
+                        y=[price, price],
+                        mode='lines+text',
+                        line=dict(
+                            color=fib_colors[level_name],
+                            width=2.5,
+                            dash='dash'
+                        ),
+                        text=[f"Fib {level_name}: Rp{price:,.0f}", ""],
+                        textposition="middle right",
+                        textfont=dict(
+                            size=14, 
+                            color='white',  # Warna putih untuk kontras maksimal
+                            family="Arial Black"
+                        ),
+                        name='FIB' if first_level else f'Fib {level_name}',
+                        showlegend=first_level,  # Only show legend for first trace
+                        legendgroup='fibonacci',
+                        visible=True,
+                        hovertemplate=f'Fib {level_name}: Rp{price:,.0f}<extra></extra>',
+                        xaxis='x',  # Explicitly bind to first subplot x-axis
+                        yaxis='y'   # Explicitly bind to first subplot y-axis
+                    ), row=row, col=1
                 )
+                
+                first_level = False
 
     @staticmethod
-    def _add_support_resistance_lines(fig, support_resistance: Dict, x_range):
+    def _add_support_resistance_lines(fig, support_resistance: Dict, x_range, row=1):
         """Add support and resistance lines to the chart."""
         if not support_resistance:
             return
             
+        # Get x-axis range from the data index
+        x_start = x_range[0]
+        x_end = x_range[-1]
+        
         # Add support lines (green)
         if 'support' in support_resistance and support_resistance['support']:
             for i, support_level in enumerate(support_resistance['support'][:3]):
-                fig.add_hline(
-                    y=support_level,
-                    line=dict(
-                        color='#2ECC71',  # Green
-                        width=2,
-                        dash='solid'
-                    ),
-                    annotation_text=f"Support {i+1}: Rp{support_level:,.0f}",
-                    annotation_position="left",
-                    annotation_font=dict(size=10, color='#2ECC71'),
-                    row=1, col=1
-                )
+                if isinstance(support_level, (int, float)):
+                    
+                    # Create horizontal line using go.Scatter - ONLY for main chart
+                    fig.add_trace(
+                        go.Scatter(
+                            x=[x_start, x_end],
+                            y=[support_level, support_level],
+                            mode='lines+text',
+                            line=dict(
+                                color='#2ECC71',  # Green
+                                width=3,
+                                dash='solid'
+                            ),
+                            text=[f"Support {i+1}: Rp{support_level:,.0f}", ""],
+                            textposition="middle left",
+                            textfont=dict(
+                                size=14, 
+                                color='white',  # Warna putih untuk kontras maksimal
+                                family="Arial Black"
+                            ),
+                            name=f'Support {i+1}',
+                            showlegend=True,
+                            legendgroup='support_resistance',
+                            visible=True,
+                            hovertemplate=f'Support {i+1}: Rp{support_level:,.0f}<extra></extra>',
+                            xaxis='x',  # Explicitly bind to first subplot x-axis
+                            yaxis='y'   # Explicitly bind to first subplot y-axis
+                        ), row=row, col=1
+                    )
         
         # Add resistance lines (red)
         if 'resistance' in support_resistance and support_resistance['resistance']:
             for i, resistance_level in enumerate(support_resistance['resistance'][:3]):
-                fig.add_hline(
-                    y=resistance_level,
-                    line=dict(
-                        color='#E74C3C',  # Red
-                        width=2,
-                        dash='solid'
-                    ),
-                    annotation_text=f"Resistance {i+1}: Rp{resistance_level:,.0f}",
-                    annotation_position="left",
-                    annotation_font=dict(size=10, color='#E74C3C'),
-                    row=1, col=1
-                )
+                if isinstance(resistance_level, (int, float)):
+                    
+                    # Create horizontal line using go.Scatter - ONLY for main chart
+                    fig.add_trace(
+                        go.Scatter(
+                            x=[x_start, x_end],
+                            y=[resistance_level, resistance_level],
+                            mode='lines+text',
+                            line=dict(
+                                color='#E74C3C',  # Red
+                                width=3,
+                                dash='solid'
+                            ),
+                            text=[f"Resistance {i+1}: Rp{resistance_level:,.0f}", ""],
+                            textposition="middle left",
+                            textfont=dict(
+                                size=14, 
+                                color='white',  # Warna putih untuk kontras maksimal
+                                family="Arial Black"
+                            ),
+                            name=f'Resistance {i+1}',
+                            showlegend=True,
+                            legendgroup='support_resistance',
+                            visible=True,
+                            hovertemplate=f'Resistance {i+1}: Rp{resistance_level:,.0f}<extra></extra>',
+                            xaxis='x',  # Explicitly bind to first subplot x-axis
+                            yaxis='y'   # Explicitly bind to first subplot y-axis
+                        ), row=row, col=1
+                    )
 
 # ==============================
 # Utility Functions
@@ -1439,6 +1597,8 @@ def main():
         index=0
     )
     
+    st.sidebar.markdown("---")
+    
     news_count = st.sidebar.slider(
         "Jumlah Berita", 
         min_value=1, 
@@ -1486,6 +1646,38 @@ def main():
                 
                 # Fibonacci levels
                 fibonacci_levels = SupportResistanceAnalyzer.calculate_fibonacci_levels(stock_data)
+                
+
+                
+                # Ensure we have valid data, if not create fallback
+                if not support_resistance or (not support_resistance.get('support') and not support_resistance.get('resistance')):
+                    current_price = stock_data['Close'].iloc[-1]
+                    price_range = stock_data['High'].max() - stock_data['Low'].min()
+                    
+                    # Create fallback support/resistance levels
+                    support_resistance = {
+                        'support': [current_price - price_range * 0.05, current_price - price_range * 0.10],
+                        'resistance': [current_price + price_range * 0.05, current_price + price_range * 0.10],
+                        'current_price': current_price
+                    }
+                    st.info("📊 Menggunakan level Support/Resistance fallback")
+                
+                if not fibonacci_levels:
+                    # Create fallback Fibonacci levels
+                    high = stock_data['High'].max()
+                    low = stock_data['Low'].min()
+                    diff = high - low
+                    
+                    fibonacci_levels = {
+                        'High': high,
+                        'Low': low,
+                        '23.6%': high - (diff * 0.236),
+                        '38.2%': high - (diff * 0.382),
+                        '50.0%': high - (diff * 0.500),
+                        '61.8%': high - (diff * 0.618),
+                        '78.6%': high - (diff * 0.786)
+                    }
+                    st.info("📐 Menggunakan level Fibonacci fallback")
             
             # Make prediction
             input_data = prepare_model_input(latest_data)
@@ -1497,9 +1689,33 @@ def main():
             
             # Display chart
             st.subheader(f"📊 Chart {ticker}")
+            
+            # All Technical Indicators are now permanently enabled
+            st.markdown("### 📊 Chart dengan Semua Indikator Teknikal")
+            st.info("📈 Bollinger Bands | 📊 Moving Averages | 🌀 Fibonacci | 🔗 Support/Resistance | ⚡ RSI | 📉 MACD | 📊 Volume")
+            
+            # Set all indicators to True permanently
+            show_bollinger = True
+            show_ma = True
+            show_fibonacci = True
+            show_support_resistance = True
+            show_rsi = True
+            show_macd = True
+            show_volume = True
+            
+            st.markdown("---")
             if chart_type == "Candlestick (Interaktif)":
-                fig = ChartGenerator.create_interactive_chart(stock_data, prediction, ticker, 
-                                                            support_resistance, fibonacci_levels)
+                fig = ChartGenerator.create_interactive_chart(
+                    stock_data, prediction, ticker, 
+                    support_resistance, fibonacci_levels,
+                    show_bollinger=show_bollinger,
+                    show_ma=show_ma,
+                    show_fibonacci=show_fibonacci,
+                    show_support_resistance=show_support_resistance,
+                    show_rsi=show_rsi,
+                    show_macd=show_macd,
+                    show_volume=show_volume
+                )
                 if fig:
                     st.plotly_chart(fig, use_container_width=True)
                 else:
@@ -1510,9 +1726,20 @@ def main():
                     st.image(chart_buffer, caption=f"Chart Candlestick {ticker} menggunakan mplfinance")
                 else:
                     st.warning("Gagal membuat chart mplfinance, menggunakan chart interaktif sebagai alternatif.")
+                    # Clear any previous charts before showing fallback
+                    st.empty()
                     # Fallback to interactive chart
-                    interactive_fig = ChartGenerator.create_interactive_chart(stock_data, prediction, ticker,
-                                                                            support_resistance, fibonacci_levels)
+                    interactive_fig = ChartGenerator.create_interactive_chart(
+                        stock_data, prediction, ticker,
+                        support_resistance, fibonacci_levels,
+                        show_bollinger=show_bollinger,
+                        show_ma=show_ma,
+                        show_fibonacci=show_fibonacci,
+                        show_support_resistance=show_support_resistance,
+                        show_rsi=show_rsi,
+                        show_macd=show_macd,
+                        show_volume=show_volume
+                    )
                     if interactive_fig:
                         st.plotly_chart(interactive_fig, use_container_width=True)
                     else:
