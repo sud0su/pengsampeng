@@ -91,7 +91,7 @@ class Config:
     BB_PERIOD = 20
     BB_STD = 2
     # Authentication
-    SECRET_KEY = "A"  # Ganti dengan secret key yang diinginkan
+    SECRET_KEY = "TERIMAKASIH_GURUNDASEKOPONG"  # Ganti dengan secret key yang diinginkan
 
 # ==============================
 # Model Loading
